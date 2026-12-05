@@ -1,0 +1,80 @@
+pipeline_name: infoxlm_xlsr
+seed: 42
+precision: float16
+device: auto
+mixed_precision: true
+
+data:
+  raw_data_dir: Dataset
+  split_files:
+    train: train.json
+    dev: dev.json
+    test: test.json
+  num_workers: 0
+  pin_memory: false
+  validate_audio_exists: true
+  allow_ambiguous_audio: true
+  missing_audio_policy: raise
+
+text_encoder:
+  family: roberta
+  model_name: microsoft/infoxlm-base
+  revision: c67f260d5635cdeef35864fd2ce369d24eca1b34
+  max_length: 256
+  pooling: masked_mean
+  batch_size: 8
+  freeze: true
+  use_word_segmentation: false
+  cache_segmented_text: false
+
+speech_encoder:
+  family: xlsr
+  model_name: facebook/wav2vec2-xls-r-300m
+  revision: 1a640f32ac3e39899438a2931f9924c02f080a54
+  target_sample_rate: 16000
+  max_audio_seconds: 30
+  overlength_policy: truncate
+  pooling: masked_mean
+  batch_size: 1
+  freeze: true
+
+projector:
+  text_input_dim: auto
+  speech_input_dim: auto
+  hidden_dim: 1024
+  output_dim: 1024
+  activation: gelu
+  dropout: 0.1
+
+alignment:
+  enabled: true
+  temperature: 0.07
+  batch_size: 64
+  learning_rate: 0.0001
+  weight_decay: 0.0001
+  epochs: 20
+  patience: 5
+
+pair_feature:
+  components:
+    - u
+    - v
+    - abs_diff
+    - product
+  output_dim: 4096
+
+cache:
+  directory: caches/infoxlm_xlsr
+  shard_size: 100
+  dtype: float32
+  overwrite: false
+
+checkpoint:
+  directory: checkpoints/infoxlm_xlsr_alignment
+  save_best_only: true
+
+output:
+  directory: Features/infoxlm_xlsr
+  dtype: float32
+  save_metadata: true
+  overwrite: false

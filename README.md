@@ -15,6 +15,114 @@ All saved-feature model training is implemented in `source/training`. A run
 loads exactly one configured feature source and never loads SONAR, PhoBERT, or
 XLS-R encoders.
 
+## Additional aligned pipelines
+
+Four independent configurations use thin entry points backed by
+`feature_pipelines/aligned_common`. Each package delegates configuration loading,
+encoder classes, and the cache/align/extract/validate stages to that shared
+implementation; the original pipelines remain independent.
+
+| Feature source | Text model | Speech model | Configuration |
+| --- | --- | --- | --- |
+| `xlmr_whisper` | `FacebookAI/xlm-roberta-base` | `openai/whisper-large-v3` | `configs/xlmr_whisper_pipeline.yaml` |
+| `phobert_mms` | `vinai/phobert-large` | `facebook/mms-1b-all` | `configs/phobert_mms_pipeline.yaml` |
+| `infoxlm_xlsr` | `microsoft/infoxlm-base` | `facebook/wav2vec2-xls-r-300m` | `configs/infoxlm_xlsr_pipeline.yaml` |
+| `mdeberta_whisper` | `microsoft/mdeberta-v3-base` | `openai/whisper-large-v3` | `configs/mdeberta_whisper_pipeline.yaml` |
+
+Every encoder revision is pinned to a full commit SHA returned by the public
+Hugging Face model API on 2026-12-05. These pairings use seven distinct model
+repositories, with the same Whisper revision shared by two pipelines.
+
+Run from `D:/Python`. Select any feature source from the table and run the four
+stages in order:
+
+```powershell
+$pipeline = "xlmr_whisper"
+$package = "KLTN.source.feature_pipelines.${pipeline}_pipeline"
+$config = "KLTN/source/configs/${pipeline}_pipeline.yaml"
+foreach ($split in @("train", "dev", "test")) {
+  python -m "${package}.cache_embeddings" --config $config --split $split --modality all
+}
+python -m "${package}.train_alignment" --config $config
+foreach ($split in @("train", "dev", "test")) {
+  python -m "${package}.extract_features" --config $config --split $split
+}
+python -m "${package}.validate_features" --config $config
+```
+
+To run another pairing, set `$pipeline` to `phobert_mms`, `infoxlm_xlsr`, or
+`mdeberta_whisper`, then rerun the block from the `$package` assignment onward.
+The default inputs are `KLTN/Dataset/{train,dev,test}.json`; caches, alignment
+checkpoints, and final features are isolated under `KLTN/caches/<pipeline>`,
+`KLTN/checkpoints/<pipeline>_alignment`, and `KLTN/Features/<pipeline>`.
+Cache shards target 100 entries (whole encoder batches are committed together), and both caches and outputs use float32 with
+overwrite disabled. Encoder settings request float16 mixed precision on an
+automatically selected device, with text/speech batch sizes of 8/1. Audio uses
+16 kHz with truncation at 30 seconds; PhoBERT alone enables word segmentation,
+and MMS selects `target_lang: vie`.
+
+On Kaggle, run the equivalent block in a notebook `%%bash` cell. The repository
+must be available as `/kaggle/working/KLTN`; paths inside YAML are relative to
+`KLTN`, not the notebook directory. Set `data.raw_data_dir` and, when necessary,
+`data.audio_root` to your actual dataset roots before caching.
+
+```bash
+cd /kaggle/working
+set -e
+pipeline=xlmr_whisper
+package=KLTN.source.feature_pipelines.${pipeline}_pipeline
+config=KLTN/source/configs/${pipeline}_pipeline.yaml
+for split in train dev test; do
+  python -m "$package.cache_embeddings" --config "$config" --split "$split" --modality all
+done
+python -m "$package.train_alignment" --config "$config"
+for split in train dev test; do
+  python -m "$package.extract_features" --config "$config" --split "$split"
+done
+python -m "$package.validate_features" --config "$config"
+```
+
+These pipelines use the existing PyTorch, Transformers, NumPy, SciPy,
+SoundFile, PyYAML, SentencePiece and underthesea dependencies in
+`source/requirements.txt`. Wrapper API checks use Transformers 5.5.4. Install a
+CUDA-compatible PyTorch build on Kaggle; CPU uses float32, CUDA uses configured
+autocast, and BF16 requires device support. Initial downloads need internet and
+sufficient disk/RAM for Whisper/MMS weights. Only the encoder is moved to GPU;
+no ASR generation is performed. `--modality all` releases the text encoder
+before loading speech. The encoders are frozen in eval/inference mode.
+
+Rerun an interrupted cache command with unchanged config and source files.
+Only checksum-verified, manifest-committed shards are reused. Fingerprints cover
+encoder revisions, preprocessing, source JSON/audio and library versions;
+mismatches require a new cache directory. Missing audio defaults to `raise`;
+`missing_audio_policy: skip` and `overlength_policy: skip` record excluded row
+indices explicitly. Truncation counts refer to committed audio inputs, not
+unique WAV files. No source WAV/JSON is modified.
+
+Alignment writes `best_projectors.pt` and `alignment_history.json`; extraction
+writes split `.pt` files plus `metadata.json`, and validation writes
+`validation_report.json`. By default existing projector/feature artifacts are
+not overwritten. Use fresh checkpoint/output directories for a new alignment
+run. Validation recomputes features from caches and projectors without loading
+pretrained encoders; retain the train/dev caches for provenance checks.
+
+Both projector input widths are inferred from the encoders. Projectors use
+1024 hidden/output dimensions and dropout 0.1, producing the existing ordered
+four-mode, 4096-dimensional pair-feature interface. Alignment trains these
+projectors only, with temperature 0.07, batch size 64, learning rate and weight
+decay 0.0001, at most 20 epochs, and patience 5.
+
+All 11 saved-feature model YAMLs register the four additional feature sources
+without changing the default `sonar` source or existing source paths. After
+feature extraction and validation, select one for classifier training:
+
+```powershell
+python -m KLTN.source.training.train --config conventional_moe.yaml --feature-source xlmr_whisper
+python -m KLTN.source.training.train --config fine_grained_moe.yaml --feature-source phobert_mms
+python -m KLTN.source.training.train --config deepseek_moe.yaml --feature-source infoxlm_xlsr
+python -m KLTN.source.training.train --config dense_ffn_mean.yaml --feature-source mdeberta_whisper
+```
+
 ## Shared training commands
 
 Run commands from the directory containing the `KLTN` package.

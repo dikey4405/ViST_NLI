@@ -61,4 +61,20 @@ feature_sources:
     train: Features/phobert_xlmr/train.pt
     dev: Features/phobert_xlmr/dev.pt
     test: Features/phobert_xlmr/test.pt
+  xlmr_whisper:
+    train: Features/xlmr_whisper/train.pt
+    dev: Features/xlmr_whisper/dev.pt
+    test: Features/xlmr_whisper/test.pt
+  phobert_mms:
+    train: Features/phobert_mms/train.pt
+    dev: Features/phobert_mms/dev.pt
+    test: Features/phobert_mms/test.pt
+  infoxlm_xlsr:
+    train: Features/infoxlm_xlsr/train.pt
+    dev: Features/infoxlm_xlsr/dev.pt
+    test: Features/infoxlm_xlsr/test.pt
+  mdeberta_whisper:
+    train: Features/mdeberta_whisper/train.pt
+    dev: Features/mdeberta_whisper/dev.pt
+    test: Features/mdeberta_whisper/test.pt
 output_dir: outputs/fine_grained_moe_fusion_dropout/{feature_source}
