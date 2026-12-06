@@ -1,4 +1,4 @@
-"""Frozen, revision-pinned encoders for the four new aligned NLI pipelines.
+"""Frozen, revision-pinned encoders for aligned NLI pipelines.
 
 Both wrappers accept the full plain config dict. ``encode`` batches internally
 and returns an ordinary CPU float32 tensor [B, output_dim], including [0,D] for
@@ -79,7 +79,7 @@ def _validate_audio_settings(sample_rate, seconds, policy):
 
 
 class _FrozenEncoder:
-    def __init__(self, config: dict, section: str):
+    def __init__(self, config: dict, section: str, *, expected_pooling: str = "masked_mean"):
         self.settings = dict(config[section])
         self.model_name = self.settings["model_name"]
         self.revision = self.settings["revision"]
@@ -88,8 +88,8 @@ class _FrozenEncoder:
         self.batch_size = int(self.settings["batch_size"])
         if self.batch_size < 1:
             raise ValueError(f"{section}.batch_size must be positive.")
-        if not self.settings.get("freeze", True) or self.settings.get("pooling", "masked_mean") != "masked_mean":
-            raise ValueError("Aligned encoders must be frozen and use masked_mean pooling.")
+        if not self.settings.get("freeze", True) or self.settings.get("pooling", "masked_mean") != expected_pooling:
+            raise ValueError(f"Aligned encoders must be frozen and use {expected_pooling} pooling.")
         self.device = resolve_device(config.get("device", "auto"))
         precision = config.get("precision", "float16")
         if precision not in {"float16", "bfloat16", "float32"}:
@@ -131,6 +131,15 @@ class _FrozenEncoder:
         # Allocate ordinary output tensors even when the caller uses inference_mode.
         with torch.inference_mode(False):
             return torch.cat(batches, dim=0) if batches else torch.empty((0, self.output_dim), dtype=torch.float32)
+
+
+def build_text_encoder(config: dict):
+    """Dispatch only ViCLSR away from the existing masked-mean encoder."""
+    if config["text_encoder"].get("family") == "viclsr":
+        from .viclsr import ViCLSRTextEncoder
+
+        return ViCLSRTextEncoder(config)
+    return TextEncoder(config)
 
 
 class TextEncoder(_FrozenEncoder):

@@ -53,6 +53,10 @@ patience: 7
 
 feature_source: sonar
 feature_sources:
+  viclsr_xlsr:
+    train: Features/viclsr_xlsr/train.pt
+    dev: Features/viclsr_xlsr/dev.pt
+    test: Features/viclsr_xlsr/test.pt
   sonar:
     train: Features/sonar_16k/train.pt
     dev: Features/sonar_16k/dev.pt

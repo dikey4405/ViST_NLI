@@ -71,7 +71,7 @@ def _read_cache(config, split, modality, dataset=None):
 
 
 def cache_embeddings(config, split, modality, *, encoder_factory=None):
-    from .encoders import AudioSkippedError, SpeechEncoder, TextEncoder
+    from .encoders import AudioSkippedError, SpeechEncoder, build_text_encoder
 
     if modality not in {"text", "speech"}:
         raise ValueError("modality must be text or speech")
@@ -93,7 +93,7 @@ def cache_embeddings(config, split, modality, *, encoder_factory=None):
                     "skipped_indices": [], "errors": [], "complete": False, "source_count": len(dataset)}
         atomic_json_save(manifest, path)
     torch.manual_seed(config.get("seed", 42))
-    factory = encoder_factory or (TextEncoder if modality == "text" else SpeechEncoder)
+    factory = encoder_factory or (build_text_encoder if modality == "text" else SpeechEncoder)
     encoder = factory(config)
     pending = []
     pending_truncations = 0

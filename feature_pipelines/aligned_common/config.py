@@ -11,6 +11,7 @@ PIPELINES = {
     "phobert_mms": ("vinai/phobert-large", "facebook/mms-1b-all"),
     "infoxlm_xlsr": ("microsoft/infoxlm-base", "facebook/wav2vec2-xls-r-300m"),
     "mdeberta_whisper": ("microsoft/mdeberta-v3-base", "openai/whisper-large-v3"),
+    "viclsr_xlsr": ("huynhtin/ViCLSR", "facebook/wav2vec2-xls-r-300m"),
 }
 
 
@@ -41,10 +42,13 @@ def load_config(path, expected_pipeline=None):
             raise ValueError(f"{name}: expected {modality} model {model_id}")
         if not re.fullmatch(r"[0-9a-f]{40}", str(settings.get("revision", ""))):
             raise ValueError(f"{modality}_encoder.revision must be a full commit SHA.")
-        if settings.get("pooling", "masked_mean") != "masked_mean" or not settings.get("freeze", True):
-            raise ValueError("Encoders must be frozen and use masked_mean pooling.")
+        pooling = "cls_mlp_l2" if name == "viclsr_xlsr" and modality == "text" else "masked_mean"
+        if settings.get("pooling", "masked_mean") != pooling or not settings.get("freeze", True):
+            raise ValueError(f"{name}: {modality} encoder must be frozen and use {pooling} pooling.")
         if int(settings["batch_size"]) < 1:
             raise ValueError("Encoder batch sizes must be positive.")
+    if name == "viclsr_xlsr":
+        validate_viclsr_settings(config["text_encoder"])
     speech = config["speech_encoder"]
     expected_family = "whisper" if "whisper" in name else "mms" if name == "phobert_mms" else "xlsr"
     if speech.get("family", expected_family) != expected_family:
@@ -100,3 +104,18 @@ def load_config(path, expected_pipeline=None):
             if root == other or root in other.parents or other in root.parents:
                 raise ValueError(f"Output roots must be disjoint and outside protected data: {root}, {other}")
     return config
+
+
+def validate_viclsr_settings(settings):
+    """Keep the official inference recipe explicit in config and fingerprints."""
+    expected = {
+        "family": "viclsr", "model_name": "huynhtin/ViCLSR",
+        "pooling": "cls_mlp_l2", "padding_side": "right",
+        "checkpoint_file": "pytorch_model.bin",
+        "pretrained_mlp": {"weight_key": "mlp.dense.weight", "bias_key": "mlp.dense.bias", "activation": "none"},
+    }
+    for key, value in expected.items():
+        if settings.get(key) != value:
+            raise ValueError(f"ViCLSR text_encoder.{key} must be {value!r}.")
+    if settings.get("use_word_segmentation", False) or settings.get("cache_segmented_text", False):
+        raise ValueError("ViCLSR does not use word segmentation or segmented-text caching.")

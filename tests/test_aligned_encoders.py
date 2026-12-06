@@ -86,6 +86,8 @@ class AlignedEncoderTests(unittest.TestCase):
 
     def test_text_encoders_dimensions_padding_and_frozen(self):
         for name in PIPELINES:
+            if name == "viclsr_xlsr":
+                continue  # Its pretrained CLS/MLP recipe has dedicated tests.
             with self.subTest(pipeline=name):
                 config = self.config(name)
                 tokenizer = FakeTokenizer()

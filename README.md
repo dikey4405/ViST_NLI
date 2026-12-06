@@ -368,3 +368,128 @@ python -m unittest discover -s KLTN/source/tests -v
 The retained tests cover SONAR features, PhoBERT/XLS-R extraction, dense and
 MoE architectures, and the NLI auxiliary losses. They use synthetic data and
 do not download models. These tests are independent of the runtime entry points.
+
+## ViCLSR + XLS-R Features
+
+The seventh feature source is `viclsr_xlsr`. Its CLI wrappers reuse
+`aligned_common` for cache shards, checksums/resume, alignment, extraction and
+validation. No model, trainer, label mapping or feature schema is changed.
+
+The text encoder is [huynhtin/ViCLSR](https://huggingface.co/huynhtin/ViCLSR), pinned
+to `f12baf4eb088cb6ddfa2eaf43ca7bfbca0942305`. Config, tokenizer and weights all use
+that revision. The backbone is XLM-R Large with no default pooler; the frozen
+pretrained head restores `mlp.dense.weight` and `mlp.dense.bias` from the checkpoint:
+
+```text
+ViCLSR -> CLS -> pretrained Linear(1024, 1024) -> FP32 L2 normalization
+       -> trainable Text Alignment Projector
+XLS-R  -> masked mean -> trainable Speech Alignment Projector
+       -> TT, TS, ST, SS: [u, v, abs(u-v), u*v]
+```
+
+There is no extra activation in the pretrained head, no word segmentation,
+and no fallback to raw CLS or mean pooling. The backbone and head are checked
+strictly; only the validated legacy `position_ids` buffer may be omitted.
+The downstream alignment projectors are separate trainable modules. Alignment
+uses Train for updates and Dev for checkpoint selection, never Test.
+
+XLS-R uses the unchanged shared encoder and revision
+`1a640f32ac3e39899438a2931f9924c02f080a54`: mono/resample to 16 kHz, truncate at
+30 seconds, attention-mask-aware mean pooling, and FP32 output. Text max length
+is 256 and batch sizes default to text=4, speech=1. Alignment settings match
+InfoXLM/XLS-R. Cache and feature tensors are ordinary CPU FP32 tensors, suitable
+for projector backward. Each `.pt` contains N sample dictionaries, each with
+four `[4096]` features; the training loader produces `[B,4,4096]`.
+
+The new YAML is `source/configs/viclsr_xlsr_pipeline.yaml`. Relative data and
+output paths resolve under `KLTN`, not the notebook working directory. Configure
+`data.raw_data_dir`, `data.split_files`, and optionally `data.audio_root` there
+before running. Outputs are isolated:
+
+```text
+KLTN/caches/viclsr_xlsr/
+KLTN/checkpoints/viclsr_xlsr_alignment/
+KLTN/Features/viclsr_xlsr/{train,dev,test}.pt
+KLTN/Features/viclsr_xlsr/metadata.json
+KLTN/Features/viclsr_xlsr/validation_report.json
+```
+
+Encoder revision, pooling/head recipe, tokenizer settings, precision and data
+identity participate in existing cache fingerprints. Projector identity is
+checked by the alignment checkpoint and feature metadata. Do not reuse caches
+from other sources, even though XLS-R is shared. Completed compatible shards
+are resumed; incompatible or corrupt caches are rejected, not overwritten.
+
+### Runtime And Smoke Test
+
+No dependency upgrade/downgrade is required by this addition. The target Kaggle
+environment is Python 3.13.15, PyTorch 2.11.0+cu128, Transformers 5.16.1, CUDA
+12.8 and Tesla T4. CPU uses FP32; CUDA uses FP16 autocast by default. The
+pretrained Linear and normalization remain FP32 even under an outer autocast.
+Do not select BF16 on T4. FlashAttention 2 and INT8/INT4 quantization are not
+required or used. Two T4 GPUs do not pool their VRAM automatically.
+
+ViCLSR loads only the necessary ~2.24 GB checkpoint on CPU with
+`weights_only=True` and memory mapping, then transfers the frozen model to the
+selected device. CPU RAM is still needed for model construction and copying.
+Text and speech are cached sequentially and released between modalities; reduce
+their independent batch sizes if memory is insufficient. No checksum checks are
+disabled for performance.
+
+From the parent directory of `KLTN`, run the opt-in real-encoder smoke test
+before full extraction. It requires Transformers 5.16.1, downloads both pinned
+encoders sequentially, and uses the first Train sample's texts and WAV files
+from the new YAML. It prints runtime/revision details, checks the official text
+formula, both encoder outputs and projector backward. Ordinary unit tests use
+mocks and skip this test; passing mocks does not establish pretrained inference
+compatibility on Kaggle.
+
+```bash
+cd /kaggle/working
+RUN_VICLSR_SMOKE=1 python -m unittest \
+  KLTN.source.tests.test_viclsr_xlsr_pipeline.RealEncoderSmokeTests -v
+```
+
+### Extraction And Training
+
+In a Kaggle notebook, put `%%bash` on the first line of the following cell.
+These commands assume the package is `/kaggle/working/KLTN`; for a nested clone,
+change to the directory containing `KLTN` and adjust the absolute config path.
+
+```bash
+set -e
+cd /kaggle/working
+P=KLTN.source.feature_pipelines.viclsr_xlsr_pipeline
+C=/kaggle/working/KLTN/source/configs/viclsr_xlsr_pipeline.yaml
+for s in train dev test; do
+  python -m "$P.cache_embeddings" --config "$C" --split "$s" --modality all
+done
+python -m "$P.train_alignment" --config "$C"
+for s in train dev test; do
+  python -m "$P.extract_features" --config "$C" --split "$s"
+done
+python -m "$P.validate_features" --config "$C" --splits train dev test
+python -m KLTN.source.training.train \
+  --config KLTN/source/configs/deepseek_moe.yaml --feature-source viclsr_xlsr
+```
+
+All 11 training YAMLs register the new source. Substitute `dense_ffn_mean.yaml`,
+`dense_ffn_attention.yaml`, `dense_ffn_full.yaml`, `conventional_moe.yaml` or
+`fine_grained_moe.yaml` for the other model families; existing ablation YAMLs
+also work. Existing feature sources, default selections and hyperparameters
+are unchanged. Use the full config path above: `--config deepseek_moe.yaml`
+does not refer to a file in `/kaggle/working`.
+
+### Experimental Fairness
+
+ViCLSR is an NLI-supervised encoder, not an otherwise equivalent generic text
+encoder. The [paper](https://arxiv.org/abs/2603.21084) reports training on ViNLI
+and Vietnamese XNLI training splits, excluding official ViNLI Dev/Test. This
+does not independently establish absence of overlap with this project's derived
+splits or XNLI-derived evaluation sets: an exact encoder-training sample
+manifest is not available here. Document this limitation and audit provenance
+before claiming out-of-domain generalization or attributing gains solely to
+the downstream NLI architecture. The current model card declares
+**CC BY-NC-SA 4.0**; retain attribution and observe noncommercial/share-alike
+conditions. The pinned weight commit predates the README, but its config,
+tokenizer and weight hashes match the later documented checkpoint.
