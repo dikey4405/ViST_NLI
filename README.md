@@ -480,6 +480,25 @@ also work. Existing feature sources, default selections and hyperparameters
 are unchanged. Use the full config path above: `--config deepseek_moe.yaml`
 does not refer to a file in `/kaggle/working`.
 
+If precomputed features are attached as a Kaggle input dataset rather than
+extracted under `KLTN/Features`, update only the selected source's paths in the
+training YAML. For the verified mount `/kaggle/input/kltn-features-extraction`,
+the entry inside `feature_sources` is:
+
+```yaml
+  viclsr_xlsr:
+    train: /kaggle/input/kltn-features-extraction/Features/viclsr_xlsr/train.pt
+    dev: /kaggle/input/kltn-features-extraction/Features/viclsr_xlsr/dev.pt
+    test: /kaggle/input/kltn-features-extraction/Features/viclsr_xlsr/test.pt
+```
+
+Check the actual mount in each notebook; the dataset's display name does not
+establish its absolute path. The trainer resolves all sources identically and
+does not search `/kaggle/input` automatically. An older source can work with a
+relative path when its files or symlinks exist under `KLTN/Features`, while a new
+source existing only under `/kaggle/input` fails. Local YAML defaults remain
+relative and portable; no feature needs to be extracted again to fix a path.
+
 ### Experimental Fairness
 
 ViCLSR is an NLI-supervised encoder, not an otherwise equivalent generic text
